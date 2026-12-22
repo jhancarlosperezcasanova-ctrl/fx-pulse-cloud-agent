@@ -1,0 +1,88 @@
+"""Unit tests for FX-Pulse Cloud Agent safety guardrails and execution flow."""
+
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+from src.agent import TradingAgent
+from src.broker_client import DryRunBrokerClient, create_broker_client
+from src.config import AgentConfig
+from src.fx_pair import resolve_fx_order_plan
+from src.notifier import Notifier
+from src.risk_guard import OpportunitySignal, RiskGuard
+
+
+class TestCloudAgent(unittest.TestCase):
+    def setUp(self):
+        self.cfg = AgentConfig()
+        self.cfg.validate()
+
+    def test_live_mode_blocked_without_explicit_ack(self):
+        unsafe = AgentConfig(execution_mode="live", allow_live_trading="false")
+        with self.assertRaises(PermissionError):
+            unsafe.validate()
+
+    def test_ctrader_requires_credentials_when_not_dry_run(self):
+        cfg = AgentConfig(dry_run=False, broker_provider="ctrader")
+        with self.assertRaises(EnvironmentError):
+            create_broker_client(cfg)
+
+    def test_fx_pair_resolution_buy_and_sell(self):
+        eur = resolve_fx_order_plan("USD", "EUR")
+        self.assertEqual(eur.pair_symbol, "EUR/USD")
+        self.assertEqual(eur.side, "BUY")
+
+        jpy = resolve_fx_order_plan("USD", "JPY")
+        self.assertEqual(jpy.pair_symbol, "USD/JPY")
+        self.assertEqual(jpy.side, "SELL")
+
+    def test_risk_guard_blocks_high_spread_and_activates_kill_switch(self):
+        guard = RiskGuard(self.cfg)
+        plan = resolve_fx_order_plan("USD", "EUR")
+
+        wide_spread = OpportunitySignal("USD", "EUR", 0.85, "🟢", 25.0, 1.08, 8.0)
+        dec1 = guard.evaluate(wide_spread, plan, daily_pnl_pct=0.0, open_positions=[])
+        self.assertFalse(dec1.approved)
+
+        good_sig = OpportunitySignal("USD", "EUR", 0.85, "🟢", 1.5, 1.08, 8.0)
+        dec2 = guard.evaluate(good_sig, plan, daily_pnl_pct=-2.5, open_positions=[])
+        self.assertFalse(dec2.approved)
+        self.assertTrue(guard.kill_switch_active)
+
+    def test_cooldown_prevents_duplicate_orders(self):
+        guard = RiskGuard(self.cfg)
+        plan = resolve_fx_order_plan("USD", "JPY")
+        sig = OpportunitySignal("USD", "JPY", 0.82, "🟢", 1.5, 152.0, 9.0)
+        t0 = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+
+        dec1 = guard.evaluate(sig, plan, daily_pnl_pct=0.0, open_positions=[], now=t0)
+        self.assertTrue(dec1.approved)
+        guard.mark_executed(plan.pair_symbol, now=t0)
+
+        dec2 = guard.evaluate(
+            sig, plan, daily_pnl_pct=0.0, open_positions=[], now=t0 + timedelta(minutes=30)
+        )
+        self.assertFalse(dec2.approved)
+
+    def test_dry_run_agent_cycle_executes_protected_order(self):
+        broker = DryRunBrokerClient()
+        guard = RiskGuard(self.cfg)
+        notifier = Notifier()
+        agent = TradingAgent(self.cfg, broker, guard, notifier)
+
+        results = agent.run_cycle()
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].executed)
+        self.assertEqual(results[0].mode, "dry_run")
+        self.assertEqual(broker.get_open_symbols(), ["EUR/USD"])
+
+    def test_from_env_defaults_are_safe(self):
+        with patch.dict(os.environ, {}, clear=True):
+            cfg = AgentConfig.from_env()
+            self.assertTrue(cfg.dry_run)
+            self.assertEqual(cfg.execution_mode, "demo")
+
+
+if __name__ == "__main__":
+    unittest.main()
