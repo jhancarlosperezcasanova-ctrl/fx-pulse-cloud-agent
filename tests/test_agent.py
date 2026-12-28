@@ -96,6 +96,23 @@ class TestCloudAgent(unittest.TestCase):
         self.assertEqual(len(parsed), 1)
         self.assertEqual(parsed[0].destino, "EUR")
 
+    def test_trade_learner_adapts_after_simulated_trade(self):
+        import tempfile
+        from src.trade_learner import TradeLearner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            learner = TradeLearner(
+                journal_path=os.path.join(tmp, "journal.json"),
+                policy_path=os.path.join(tmp, "policy.json"),
+                base_min_conviction=0.75,
+            )
+            learner.record_trade("EUR/USD", "BUY", 1.00, 0.985, 1.03, 0.80, "dry_run")
+            # Simular que el precio tocó Take Profit (1.035)
+            policy = learner.evaluate_open_trades({"EUR/USD": 1.035})
+            self.assertEqual(policy["wins"], 1)
+            self.assertEqual(policy["win_rate_pct"], 100.0)
+            self.assertLess(policy["min_conviction_score"], 0.75)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ from src.fx_pair import resolve_fx_order_plan
 from src.notifier import Notifier
 from src.risk_guard import OpportunitySignal, RiskGuard
 from src.signal_feed import load_signals_from_feed
+from src.trade_learner import TradeLearner
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,12 +46,14 @@ class TradingAgent:
         risk_guard: RiskGuard,
         notifier: Notifier,
         signal_provider: Callable[[], List[OpportunitySignal]] = sample_fx_pulse_signals,
+        learner: TradeLearner = None,
     ):
         self.config = config
         self.broker = broker
         self.risk_guard = risk_guard
         self.notifier = notifier
         self.signal_provider = signal_provider
+        self.learner = learner or TradeLearner(base_min_conviction=config.min_conviction_score)
 
     def run_cycle(self) -> List[OrderResult]:
         results: List[OrderResult] = []
@@ -59,6 +62,11 @@ class TradingAgent:
             daily_pnl_pct = self.broker.get_daily_pnl_pct()
             signals = self.signal_provider()
             self.risk_guard.record_api_success()
+
+            # Evaluar operaciones simuladas/demo abiertas y adaptar umbral de convicción
+            price_map = {resolve_fx_order_plan(s.origen, s.destino).pair_symbol: s.entry_price for s in signals}
+            policy = self.learner.evaluate_open_trades(price_map)
+            effective_min_conv = max(self.config.min_conviction_score, policy["min_conviction_score"])
         except Exception as exc:
             self.risk_guard.record_api_error(str(exc))
             self.notifier.send(f"⚠️ Error leyendo estado del broker/señales: {exc}")
@@ -66,6 +74,9 @@ class TradingAgent:
 
         for sig in signals:
             plan = resolve_fx_order_plan(sig.origen, sig.destino)
+            if sig.score_compuesto < effective_min_conv:
+                logger.info("Operación omitida por política aprendida (%s): score %.2f < %.2f", plan.pair_symbol, sig.score_compuesto, effective_min_conv)
+                continue
             decision = self.risk_guard.evaluate(
                 signal=sig,
                 plan=plan,
@@ -90,6 +101,15 @@ class TradingAgent:
                 self.risk_guard.mark_executed(plan.pair_symbol)
                 open_symbols.append(plan.pair_symbol)
                 results.append(res)
+                self.learner.record_trade(
+                    pair_symbol=plan.pair_symbol,
+                    side=plan.side,
+                    entry_price=sig.entry_price,
+                    stop_loss=decision.stop_loss_price,
+                    take_profit=decision.take_profit_price,
+                    score_compuesto=sig.score_compuesto,
+                    mode=res.mode,
+                )
                 self.notifier.send(f"✅ {res.message} | {plan.human_summary}")
             except Exception as exc:
                 self.risk_guard.record_api_error(str(exc))
