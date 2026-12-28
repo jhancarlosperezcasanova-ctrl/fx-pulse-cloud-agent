@@ -43,6 +43,10 @@ class AgentConfig:
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
 
+    fx_signals_path: str = ""
+    fx_signals_url: str = ""
+    min_news_score_6h: float = -5.0
+
     def validate(self) -> None:
         if self.execution_mode not in {"demo", "live"}:
             raise ValueError("EXECUTION_MODE debe ser 'demo' o 'live'.")
@@ -86,6 +90,9 @@ class AgentConfig:
             poll_interval_seconds=int(os.getenv("POLL_INTERVAL_SECONDS", "3600")),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+            fx_signals_path=os.getenv("FX_SIGNALS_PATH", "").strip(),
+            fx_signals_url=os.getenv("FX_SIGNALS_URL", "").strip(),
+            min_news_score_6h=float(os.getenv("MIN_NEWS_SCORE_6H", "-5.0")),
         )
         cfg.validate()
         return cfg

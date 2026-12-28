@@ -10,6 +10,7 @@ from src.config import AgentConfig
 from src.fx_pair import resolve_fx_order_plan
 from src.notifier import Notifier
 from src.risk_guard import OpportunitySignal, RiskGuard
+from src.signal_feed import load_signals_from_feed
 
 logging.basicConfig(
     level=logging.INFO,
@@ -106,7 +107,16 @@ def main() -> None:
     broker = create_broker_client(config)
     guard = RiskGuard(config)
     notifier = Notifier(config.telegram_bot_token, config.telegram_chat_id)
-    agent = TradingAgent(config, broker, guard, notifier)
+
+    def _provider() -> List[OpportunitySignal]:
+        live_signals = load_signals_from_feed(
+            feed_path=config.fx_signals_path,
+            feed_url=config.fx_signals_url,
+            min_news_score_6h=config.min_news_score_6h,
+        )
+        return live_signals if live_signals is not None else sample_fx_pulse_signals()
+
+    agent = TradingAgent(config, broker, guard, notifier, signal_provider=_provider)
 
     logger.info(
         "Agente iniciado | modo=%s | dry_run=%s | broker=%s",

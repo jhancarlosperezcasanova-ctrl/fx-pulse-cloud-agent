@@ -83,6 +83,19 @@ class TestCloudAgent(unittest.TestCase):
             self.assertTrue(cfg.dry_run)
             self.assertEqual(cfg.execution_mode, "demo")
 
+    def test_news_radar_veto_blocks_high_risk_signal(self):
+        from src.signal_feed import parse_combined_signals
+
+        payload = {
+            "signals": [
+                {"origen": "USD", "destino": "TRY", "score_compuesto": 0.85, "news_score_6h": -6.2, "entry_price": 0.03},
+                {"origen": "USD", "destino": "EUR", "score_compuesto": 0.82, "news_score_6h": 3.4, "entry_price": 1.085},
+            ]
+        }
+        parsed = parse_combined_signals(payload, min_news_score_6h=-5.0)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0].destino, "EUR")
+
 
 if __name__ == "__main__":
     unittest.main()
